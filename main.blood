@@ -1,0 +1,16 @@
+namespace pay
+
+/// Checks each handler design and prints the verdict, with the shortest failing run.
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    show("1. naive: read, charge, write", Design.naive())?
+    show("2. claim the key first", Design.claim_first())?
+    show("3. claim first, plus a sweeper", Design.with_sweeper())?
+    show("4. claim first, sweeper, processor key", Design.complete())?
+    show("4 again, with 3 attempts and 4 crashes", Design { attempts: 3, crashes: 4, ..Design.complete() })?
+    show("5. processor key only, one crash", Design { claim: false, sweeper: false, processor_key: true })?
+    show("5 again, with 2 crashes", Design { claim: false, sweeper: false, processor_key: true, crashes: 2 })?
+}
+
+priv fn show(title: str, m: Design) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("$title\n${examine(m).render(m)}\n")?
+}

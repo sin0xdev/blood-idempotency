@@ -1,0 +1,71 @@
+namespace pay
+
+/// What the checker concluded about one design.
+pub struct Verdict {
+    /// True when every reachable state was visited and none broke a rule.
+    pub proved: bool
+    /// Reachable states visited, when proved.
+    pub states: u64
+    /// The rule that broke, when one did.
+    pub broken: str
+    /// The shortest sequence of actions that breaks it.
+    pub trace: Vec<Action>
+}
+
+/// Explores every state `m` can reach.
+pub fn examine(m: Design) -> Verdict {
+    let found = verify.spec<Design, State, Action>(m).try_explore(.{ name: "payment" })
+    match found.verdict {
+        .Proved { stats } => {
+            let states = if stats is .Graph { states, .. } { states } else { 0 }
+            Verdict { proved: true, states, broken: "", trace: [] }
+        }
+        .Violated { id, witness, .. } => {
+            let trace: Vec<Action> = if witness is .Trace { steps, .. } { steps.clone() } else { [] }
+            Verdict { proved: false, states: 0, broken: id.kind.text(), trace }
+        }
+        _ => Verdict { proved: false, states: 0, broken: "inconclusive", trace: [] }
+    }
+}
+
+/// One line per step: what happened and what the system looks like afterwards.
+pub fn Verdict.render(v: Verdict, m: Design) -> str {
+    if v.proved { return "proved: ${v.states} reachable states, no rule broken\n" }
+    let out = "violated: ${v.broken}\n"
+    let starts: Vec<State> = []
+    verify.Model.init(m, mut starts)
+    let s = starts[0]
+    for i in 0..v.trace.len() {
+        let a = v.trace[i]
+        if next(m, s, a) is .Some(after) { s = after }
+        out.push("  ${i + 1}. ${a.name()}\n")
+        out.push("       ${s.summary()}\n")
+    }
+    out
+}
+
+pub fn State.summary(s: State) -> str {
+    let out = "record ${s.record.name()}, charges ${s.charges}"
+    if !(s.a is .Idle) { out.push(", A ${s.a.name()}") }
+    if !(s.b is .Idle) { out.push(", B ${s.b.name()}") }
+    if !(s.sweeper is .Idle) { out.push(", sweeper ${s.sweeper.name()}") }
+    if s.queued > 0 { out.push(", ${s.queued} queued") }
+    if s.confirmed { out.push(", client confirmed") }
+    out
+}
+
+pub fn Record.name(r: Record) -> str {
+    match r {
+        .Missing => "missing"
+        .InProgress => "in progress"
+        .Completed => "completed"
+    }
+}
+
+pub fn Worker.name(w: Worker) -> str {
+    match w {
+        .Idle => "idle"
+        .Ready => "about to charge"
+        .Charged => "has charged"
+    }
+}

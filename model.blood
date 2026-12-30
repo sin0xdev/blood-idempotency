@@ -1,0 +1,243 @@
+namespace pay
+
+/// The row the server keeps for the idempotency key.
+@derive(Copy, Eq, Hash, Show)
+pub enum Record { Missing, InProgress, Completed }
+
+/// Where one worker is in handling a request.
+@derive(Copy, Eq, Hash, Show)
+pub enum Worker {
+    /// Not handling anything.
+    Idle
+    /// Has decided to charge the card and has not called the processor yet.
+    Ready
+    /// The processor accepted the charge. The result is not stored yet.
+    Charged
+}
+
+/// The three things that run the handler: two request workers and the sweeper.
+@derive(Copy, Eq, Hash, Show)
+pub enum Who { A, B, Sweeper }
+
+/// Everything in the system for one payment with one idempotency key.
+@derive(Copy, Eq, Hash)
+pub struct State {
+    /// Requests the client has sent that no worker has picked up yet.
+    pub queued: u8
+    /// Attempts the client has made.
+    pub sent: u8
+    pub record: Record
+    pub a: Worker
+    pub b: Worker
+    pub sweeper: Worker
+    /// How many times the processor has charged the card.
+    pub charges: u8
+    /// Crashes still allowed to happen.
+    pub crashes: u8
+    /// The client has received a success response.
+    pub confirmed: bool
+}
+
+/// One thing that can happen next.
+@derive(Copy, Eq, Hash)
+pub enum Action {
+    /// The client sends the request: the first attempt, or a retry after a timeout.
+    Send
+    /// A worker takes a request off the queue and looks at the key's record.
+    Pick { who: Who }
+    /// A worker calls the processor.
+    Charge { who: Who }
+    /// A worker stores the result and the client receives the response.
+    Finish { who: Who }
+    /// A worker stores the result and the response is lost on the way back.
+    FinishLost { who: Who }
+    /// A worker dies and forgets what it was doing.
+    Crash { who: Who }
+    /// The sweeper adopts a record that is still in progress.
+    Sweep
+}
+
+/// A handler design, and how much trouble the model throws at it.
+@derive(Copy)
+pub struct Design {
+    /// Insert the record as in-progress, atomically, before charging.
+    pub claim: bool
+    /// Run a sweeper that finishes in-progress records.
+    pub sweeper: bool
+    /// Send the processor a key derived from the payment, so it charges once.
+    pub processor_key: bool
+    /// How many times the client sends the request before giving up.
+    pub attempts: u8 = 2
+    /// How many crashes can happen.
+    pub crashes: u8 = 1
+}
+
+/// Read the record, charge if there is none, then write it.
+pub fn Design.naive() -> Design { Design { claim: false, sweeper: false, processor_key: false } }
+
+/// Claim the key first, so only one worker charges.
+pub fn Design.claim_first() -> Design { Design { claim: true, sweeper: false, processor_key: false } }
+
+/// Claim first, with a sweeper to finish what a dead worker left.
+pub fn Design.with_sweeper() -> Design { Design { claim: true, sweeper: true, processor_key: false } }
+
+/// Claim first, sweeper, and a derived key on the call to the processor.
+pub fn Design.complete() -> Design { Design { claim: true, sweeper: true, processor_key: true } }
+
+pub fn State.worker(s: State, who: Who) -> Worker {
+    match who {
+        .A => s.a
+        .B => s.b
+        .Sweeper => s.sweeper
+    }
+}
+
+priv fn State.with_worker(s: State, who: Who, w: Worker) -> State {
+    match who {
+        .A => State { a: w, ..s }
+        .B => State { b: w, ..s }
+        .Sweeper => State { sweeper: w, ..s }
+    }
+}
+
+impl verify.Model<State, Action> for Design {
+    fn init(m: Self, mut out: Vec<State>) {
+        out.push(State {
+            queued: 0, sent: 0, record: .Missing,
+            a: .Idle, b: .Idle, sweeper: .Idle,
+            charges: 0, crashes: m.crashes, confirmed: false,
+        })
+    }
+
+    fn actions(m: Self, s: State, mut out: Vec<Action>) {
+        let all: [Action; 15] = [
+            .Send, .Sweep,
+            .Pick { who: .A }, .Pick { who: .B },
+            .Charge { who: .A }, .Charge { who: .B }, .Charge { who: .Sweeper },
+            .Finish { who: .A }, .Finish { who: .B }, .Finish { who: .Sweeper },
+            .FinishLost { who: .A }, .FinishLost { who: .B },
+            .Crash { who: .A }, .Crash { who: .B }, .Crash { who: .Sweeper },
+        ]
+        for a in all {
+            if next(m, s, a) is .Some(_) { out.push(a) }
+        }
+    }
+
+    fn step(m: Self, s: State, a: Action) -> Option<State> { next(m, s, a) }
+
+    fn check(m: Self, s: State, mut broken: Vec<verify.FailureId>) {
+        if s.charges > 1 {
+            broken.push(verify.FailureId.invariant("processor", .Custom("charged twice")))
+        }
+        if s.confirmed && s.charges == 0 {
+            broken.push(verify.FailureId.invariant("client", .Custom("confirmed without a charge")))
+        }
+        if stuck(m, s) {
+            broken.push(verify.FailureId.invariant("record", .Custom("stuck")))
+        }
+    }
+}
+
+/// The handler, one atomic step at a time. `None` means `a` cannot happen in `s`.
+pub fn next(m: Design, s: State, a: Action) -> Option<State> {
+    match a {
+        .Send => {
+            if s.confirmed || s.sent >= m.attempts { return .None }
+            .Some(State { queued: s.queued + 1, sent: s.sent + 1, ..s })
+        }
+        .Pick { who } => {
+            if who is .Sweeper || s.queued == 0 || !(s.worker(who) is .Idle) { return .None }
+            let taken = State { queued: s.queued - 1, ..s }
+            match s.record {
+                // The stored response is replayed. Nothing is applied.
+                .Completed => .Some(State { confirmed: true, ..taken })
+                // With a claim this is 409 Conflict. Without one the worker cannot see it.
+                .InProgress => .Some(taken)
+                .Missing => {
+                    let record = if m.claim { Record.InProgress } else { Record.Missing }
+                    .Some(State { record, ..taken }.with_worker(who, .Ready))
+                }
+            }
+        }
+        .Charge { who } => {
+            if !(s.worker(who) is .Ready) { return .None }
+            let charges = if m.processor_key { 1u8 } else { s.charges + 1 }
+            .Some(State { charges, ..s }.with_worker(who, .Charged))
+        }
+        .Finish { who } => {
+            if !(s.worker(who) is .Charged) { return .None }
+            // The sweeper has no client connection to answer on.
+            let confirmed = s.confirmed || !(who is .Sweeper)
+            .Some(State { record: .Completed, confirmed, ..s }.with_worker(who, .Idle))
+        }
+        .FinishLost { who } => {
+            if who is .Sweeper || !(s.worker(who) is .Charged) { return .None }
+            .Some(State { record: .Completed, ..s }.with_worker(who, .Idle))
+        }
+        .Crash { who } => {
+            if s.crashes == 0 || s.worker(who) is .Idle { return .None }
+            .Some(State { crashes: s.crashes - 1, ..s }.with_worker(who, .Idle))
+        }
+        .Sweep => {
+            // A sweeper cannot tell a dead worker from a slow one, so it may act at any time.
+            if !m.sweeper || !(s.record is .InProgress) || !(s.sweeper is .Idle) { return .None }
+            .Some(s.with_worker(.Sweeper, .Ready))
+        }
+    }
+}
+
+/// Nothing can happen any more, and the payment is not finished: the key is claimed for
+/// good, or the card was charged and no record says so.
+pub fn stuck(m: Design, s: State) -> bool {
+    if s.record is .Completed { return false }
+    if !(s.record is .InProgress) && s.charges == 0 { return false }
+    let live: Vec<Action> = []
+    verify.Model.actions(m, s, mut live)
+    live.len() == 0
+}
+
+impl verify.Named<Action> for Design {
+    fn action_name(_m: Self, a: Action) -> str { a.name() }
+}
+
+pub fn Who.name(w: Who) -> str {
+    match w {
+        .A => "worker A"
+        .B => "worker B"
+        .Sweeper => "sweeper"
+    }
+}
+
+pub fn Action.name(a: Action) -> str {
+    match a {
+        .Send => "client sends the request"
+        .Pick { who } => "${who.name()} picks up a request"
+        .Charge { who } => "${who.name()} charges the card"
+        .Finish { who } => if who is .Sweeper { "sweeper stores the result" } else { "${who.name()} stores the result and replies" }
+        .FinishLost { who } => "${who.name()} stores the result, the reply is lost"
+        .Crash { who } => "${who.name()} crashes"
+        .Sweep => "sweeper adopts the record"
+    }
+}
+
+/// Things a run can be required to reach.
+@derive(Copy, Eq)
+pub enum Goal {
+    /// The record says the payment is done.
+    Recorded
+    /// The client has been told so.
+    Confirmed
+}
+
+/// The model has no fairness laws: a goal must be reached on every run, whatever the order.
+@derive(Copy, Eq)
+pub enum Law { Unused }
+
+impl verify.Temporal<State, Action, Goal, Law> for Design {
+    fn holds(_m: Self, p: Goal, s: State) -> bool {
+        match p {
+            .Recorded => s.record is .Completed
+            .Confirmed => s.confirmed
+        }
+    }
+}

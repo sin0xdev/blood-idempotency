@@ -1,0 +1,56 @@
+namespace pay
+
+test "naive: two requests race and the card is charged twice" {
+    let v = examine(Design.naive())
+    assert !v.proved && v.broken == "custom:charged twice"
+    assert v.trace.len() == 6
+}
+
+test "claim first: a crash leaves the key claimed for good" {
+    let v = examine(Design.claim_first())
+    assert !v.proved && v.broken == "custom:stuck"
+}
+
+test "sweeper without a processor key: charged twice with no crash at all" {
+    let v = examine(Design.with_sweeper())
+    assert !v.proved && v.broken == "custom:charged twice"
+    assert !v.trace.any { a => a is .Crash { .. } }
+}
+
+test "claim, sweeper and processor key: no reachable state breaks a rule" {
+    let _ = verify.spec<Design, State, Action>(Design.complete()).explore(.{ name: "payment" })
+}
+
+test "the proof holds with more retries and more crashes" {
+    let harder = Design { attempts: 3, crashes: 2, ..Design.complete() }
+    let _ = verify.spec<Design, State, Action>(harder).explore(.{ name: "payment" })
+}
+
+test "the processor key alone passes with one crash and fails with two" {
+    let key_only = Design { claim: false, sweeper: false, processor_key: true }
+    assert examine(key_only).proved
+    let v = examine(Design { crashes: 2, ..key_only })
+    assert !v.proved && v.broken == "custom:stuck"
+}
+
+test "the complete design holds when crashes outnumber attempts" {
+    let v = examine(Design { attempts: 2, crashes: 4, ..Design.complete() })
+    assert v.proved
+}
+
+test "every run of the complete design ends with the payment recorded" {
+    let sp = verify.spec<Design, State, Action>(Design { attempts: 3, crashes: 4, ..Design.complete() })
+    let space = sp.explore(.{ name: "payment" })
+    let goals: Vec<verify.Property<Goal>> = [.Eventually { pred: .Recorded }]
+    let fair: Vec<verify.Fairness<Law>> = []
+    sp.liveness_of(space, goals, fair, .{ name: "payment" })
+}
+
+test "but not every run ends with the client confirmed" {
+    let sp = verify.spec<Design, State, Action>(Design.complete())
+    let space = sp.explore(.{ name: "payment" })
+    let goals: Vec<verify.Property<Goal>> = [.Eventually { pred: .Confirmed }]
+    let fair: Vec<verify.Fairness<Law>> = []
+    let proof = sp.try_liveness_of(space, goals, fair, .{ name: "payment" })
+    assert proof is .Violated { .. }
+}
