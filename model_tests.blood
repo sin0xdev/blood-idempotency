@@ -21,9 +21,21 @@ test "claim, sweeper and processor key: no reachable state breaks a rule" {
     let _ = verify.spec<Design, State, Action>(Design.complete()).explore(.{ name: "payment" })
 }
 
-test "the proof holds with more retries and more crashes" {
-    let harder = Design { attempts: 3, crashes: 2, ..Design.complete() }
-    let _ = verify.spec<Design, State, Action>(harder).explore(.{ name: "payment" })
+test "the complete design holds for every bound up to 3 attempts and 4 crashes" {
+    let checked: u64 = 0
+    for attempts in 1u8..=3 {
+        for crashes in 0u8..=4 {
+            let sp = verify.spec<Design, State, Action>(Design { attempts, crashes, ..Design.complete() })
+            // Safety: no reachable state breaks a rule.
+            let space = sp.explore(.{ name: "payment" })
+            // Progress: every run ends with the payment recorded, with no fairness assumed.
+            let goals: Vec<verify.Property<Goal>> = [.Eventually { pred: .Recorded }]
+            let fair: Vec<verify.Fairness<Law>> = []
+            sp.liveness_of(space, goals, fair, .{ name: "payment" })
+            checked += 1
+        }
+    }
+    assert checked == 15
 }
 
 test "the processor key alone passes with one crash and fails with two" {
@@ -31,19 +43,6 @@ test "the processor key alone passes with one crash and fails with two" {
     assert examine(key_only).proved
     let v = examine(Design { crashes: 2, ..key_only })
     assert !v.proved && v.broken == "stuck"
-}
-
-test "the complete design holds when crashes outnumber attempts" {
-    let v = examine(Design { attempts: 2, crashes: 4, ..Design.complete() })
-    assert v.proved
-}
-
-test "every run of the complete design ends with the payment recorded" {
-    let sp = verify.spec<Design, State, Action>(Design { attempts: 3, crashes: 4, ..Design.complete() })
-    let space = sp.explore(.{ name: "payment" })
-    let goals: Vec<verify.Property<Goal>> = [.Eventually { pred: .Recorded }]
-    let fair: Vec<verify.Fairness<Law>> = []
-    sp.liveness_of(space, goals, fair, .{ name: "payment" })
 }
 
 test "but not every run ends with the client confirmed" {

@@ -151,7 +151,7 @@ pub fn next(m: Design, s: State, a: Action) -> Option<State> {
             match s.record {
                 // The stored response is replayed. Nothing is applied.
                 .Completed => .Some(State { confirmed: true, ..taken })
-                // With a claim this is 409 Conflict. Without one the worker cannot see it.
+                // 409 Conflict. Only a design that claims the key ever writes this state.
                 .InProgress => .Some(taken)
                 .Missing => {
                     let record = if m.claim { Record.InProgress } else { Record.Missing }

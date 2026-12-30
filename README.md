@@ -5,7 +5,7 @@ A model of one payment behind an idempotency key, checked exhaustively with the 
 shortest run that breaks each flawed one, and proves the last.
 
 The write-up is on my blog:
-[Proving a payment is charged once](https://sin0xdev-pearl.vercel.app/posts/proving-a-payment-is-charged-once/).
+[Never charge twice](https://sin0xdev-pearl.vercel.app/posts/never-charge-twice/).
 
 ## What is modelled
 
@@ -25,7 +25,7 @@ Three rules must hold in every reachable state:
 | confirmed without a charge | The client is never told the payment succeeded when it did not. |
 | stuck | The system never comes to rest with the key claimed for good, or with a charge and no record of it. |
 
-A liveness check adds a fourth: every run ends with the record completed.
+A liveness check adds a fourth: every run ends with the record completed, with no fairness assumed.
 
 ## Results
 
@@ -41,6 +41,9 @@ A liveness check adds a fourth: every run ends with the record completed.
 | 5. Processor key only, one crash | Proved: 41 reachable states |
 | 5, with two crashes | Stuck, in 7 steps |
 
+The tests also prove design 4, rules and liveness, for every bound from 1 attempt and 0 crashes up to 3 attempts and
+4 crashes.
+
 Row 5 is there as a warning about bounds: a design can pass at one crash and fail at two.
 
 ## Files
@@ -50,7 +53,7 @@ Row 5 is there as a warning about bounds: a design can pass at one crash and fai
 | `model.blood` | State, actions, the four designs, the step function and the rules |
 | `report.blood` | Runs the checker and renders a failing run step by step |
 | `main.blood` | Prints the verdict for each design |
-| `model_tests.blood` | The same verdicts as tests, plus the liveness checks |
+| `model_tests.blood` | The same verdicts as tests, the sweep over bounds, and the liveness checks |
 
 ## Run it
 
@@ -58,7 +61,7 @@ Needs Blood 0.0.26 and Clang 16 or newer. Blood is pre-alpha and changes between
 version.
 
 ```sh
-blood test            # 9 tests
+blood test            # 7 tests
 blood run --release   # verdicts and failing runs
 ```
 
