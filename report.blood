@@ -22,7 +22,7 @@ pub fn examine(m: Design) -> Verdict {
         }
         .Violated { id, witness, .. } => {
             let trace: Vec<Action> = if witness is .Trace { steps, .. } { steps.clone() } else { [] }
-            Verdict { proved: false, states: 0, broken: id.kind.text(), trace }
+            Verdict { proved: false, states: 0, broken: rule_name(id.kind), trace }
         }
         _ => Verdict { proved: false, states: 0, broken: "inconclusive", trace: [] }
     }
@@ -68,4 +68,9 @@ pub fn Worker.name(w: Worker) -> str {
         .Ready => "about to charge"
         .Charged => "has charged"
     }
+}
+
+/// The rule's own name, without the prefix `verify` puts on custom failure kinds.
+priv fn rule_name(kind: verify.FailureKind) -> str {
+    if kind is .Custom(name) { name.clone() } else { kind.text() }
 }

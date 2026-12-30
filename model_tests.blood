@@ -2,18 +2,18 @@ namespace pay
 
 test "naive: two requests race and the card is charged twice" {
     let v = examine(Design.naive())
-    assert !v.proved && v.broken == "custom:charged twice"
+    assert !v.proved && v.broken == "charged twice"
     assert v.trace.len() == 6
 }
 
 test "claim first: a crash leaves the key claimed for good" {
     let v = examine(Design.claim_first())
-    assert !v.proved && v.broken == "custom:stuck"
+    assert !v.proved && v.broken == "stuck"
 }
 
 test "sweeper without a processor key: charged twice with no crash at all" {
     let v = examine(Design.with_sweeper())
-    assert !v.proved && v.broken == "custom:charged twice"
+    assert !v.proved && v.broken == "charged twice"
     assert !v.trace.any { a => a is .Crash { .. } }
 }
 
@@ -30,7 +30,7 @@ test "the processor key alone passes with one crash and fails with two" {
     let key_only = Design { claim: false, sweeper: false, processor_key: true }
     assert examine(key_only).proved
     let v = examine(Design { crashes: 2, ..key_only })
-    assert !v.proved && v.broken == "custom:stuck"
+    assert !v.proved && v.broken == "stuck"
 }
 
 test "the complete design holds when crashes outnumber attempts" {
